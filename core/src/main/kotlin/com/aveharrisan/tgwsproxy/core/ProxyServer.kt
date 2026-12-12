@@ -239,13 +239,20 @@ class ProxyServer(config: ProxyConfig) {
                 Log.d("[$label] DC$dc$mediaTag ${if (target == null) "нет в настройках" else "в пуле нет готового WS"} -> fallback")
                 if (bridge.doFallback(init.conn, relayInit, label, dc, isTestDc, isMedia, ctx, splitter(), hs.protoTag))
                     Log.d("[$label] DC$dc$mediaTag fallback закрыт")
-                else Log.w("[$label] DC$dc$mediaTag обходных путей не осталось")
+                else {
+                    Stats.noRoute.incrementAndGet()
+                    Log.w("[$label] DC$dc$mediaTag обходных путей не осталось")
+                }
                 return
             }
             Log.d("[$label] DC$dc$mediaTag -> WS pool hit via $target")
             Stats.connectionsWs.incrementAndGet()
             ws.send(relayInit)
             bridge.bridgeWs(init.conn, ws, label, ctx, dc, isMedia, splitter())
+        } catch (_: java.util.concurrent.CancellationException) {
+            Log.d("[$label] CF-подключение отменено: клиент отключился")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         } catch (e: SocketTimeoutException) {
             Log.w("[$label] таймаут рукопожатия")
         } catch (e: EOFException) {

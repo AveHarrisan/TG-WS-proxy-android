@@ -20,6 +20,7 @@ data class ProxyConfig(
     val forceTestDc: Boolean = false,
     /** Медиа через CF-прокси одним HTTP/2-соединением на домен (у Flowseal включено по умолчанию). */
     val cfProxyH2Media: Boolean = true,
+    val cfAutoPort: Boolean = false,
 ) {
     val h2Enabled: Boolean get() = cfProxyH2Media && fallbackCfProxy && !disableSecure && !forceTestDc
 

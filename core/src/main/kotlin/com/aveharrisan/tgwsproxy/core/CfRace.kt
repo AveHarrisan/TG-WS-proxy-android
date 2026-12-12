@@ -1,5 +1,7 @@
 package com.aveharrisan.tgwsproxy.core
 
+import java.net.Socket
+import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -23,64 +25,121 @@ object CfRace {
         }
     }
 
-    fun <T : AutoCloseable> connect(candidates: List<String>, budgetMs: Long = TOTAL_BUDGET_MS, attempt: (String) -> T): Pair<String, T>? {
-        if (candidates.isEmpty()) return null
+    internal class Attempt {
+        private var socket: Socket? = null
+        @Volatile private var cancelled = false
+
+        @Synchronized fun track(value: Socket) {
+            if (cancelled) throw CancellationException()
+            socket = value
+        }
+
+        @Synchronized fun cancel() {
+            cancelled = true
+            runCatching { socket?.close() }
+            socket = null
+        }
+    }
+
+    fun <T : AutoCloseable> connect(candidates: List<String>, budgetMs: Long = TOTAL_BUDGET_MS, attempt: (String) -> T): Pair<String, T>? =
+        connect(candidates, budgetMs, { false }) { domain, _ -> attempt(domain) }
+
+    internal fun <T : AutoCloseable> connect(
+        candidates: List<String>, budgetMs: Long = TOTAL_BUDGET_MS,
+        clientClosed: () -> Boolean, attempt: (String, Attempt) -> T,
+    ): Pair<String, T>? {
         val cs = ExecutorCompletionService<Pair<String, T>>(exec)
-        val running = ArrayList<Future<Pair<String, T>>>()
+        val running = LinkedHashMap<Future<Pair<String, T>>, Attempt>()
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
         val gate = Any()
         var finished = false
         val produced = ArrayList<Pair<String, T>>()
         var next = 0
         var inFlight = 0
+        var nextLaunchAt = 0L
+
+        fun checkClient() {
+            if (clientClosed()) throw CancellationException("Клиент отключился")
+        }
+
         fun launch() {
-            val d = candidates[next++]
-            running += cs.submit {
+            checkClient()
+            val domain = candidates[next++]
+            val active = Attempt()
+            val future = cs.submit {
                 try {
-                    val r = attempt(d)
-                    Balancer.reportSuccess(d)
+                    val result = attempt(domain, active)
                     synchronized(gate) {
                         if (finished) {
-                            runCatching { r.close() }
-                            throw java.util.concurrent.CancellationException("Гонка завершена")
+                            runCatching { result.close() }
+                            throw CancellationException()
                         }
-                        (d to r).also { produced += it }
+                        Balancer.reportSuccess(domain)
+                        (domain to result).also { produced += it }
                     }
                 } catch (e: Exception) {
-                    if (e is InterruptedException || e is java.util.concurrent.CancellationException || Thread.currentThread().isInterrupted) throw e
-                    Balancer.reportFailure(d)
-                    Log.d("CF-прокси ${DomainCensor.apply(d)} не ответил: ${e.javaClass.simpleName}: ${e.message}")
+                    synchronized(gate) {
+                        if (finished || e is InterruptedException || e is CancellationException ||
+                            Thread.currentThread().isInterrupted) throw e
+                        Balancer.reportFailure(domain)
+                        Log.d("CF-прокси ${DomainCensor.apply(domain)} не ответил: ${e.javaClass.simpleName}: ${e.message}")
+                    }
                     throw e
                 }
             }
+            running[future] = active
             inFlight++
+            nextLaunchAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STAGGER_MS)
         }
-        launch()
+
         var winner: Pair<String, T>? = null
+        var winnerFuture: Future<Pair<String, T>>? = null
         try {
-            while (winner == null && inFlight > 0) {
-                val left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-                if (left <= 0) break
-                // Ждём ответа; не дождались за шаг — запускаем следующий домен параллельно.
-                val wait = if (next < candidates.size && inFlight < PARALLEL) minOf(STAGGER_MS, left) else left
-                val f = cs.poll(wait, TimeUnit.MILLISECONDS)
-                if (f == null) {
-                    if (next < candidates.size && inFlight < PARALLEL) launch()
+            if (candidates.isEmpty()) return null
+            launch()
+            while (inFlight > 0) {
+                checkClient()
+                val now = System.nanoTime()
+                if (now >= deadline) break
+                val canLaunch = next < candidates.size && inFlight < PARALLEL
+                if (canLaunch && now >= nextLaunchAt) {
+                    launch()
                     continue
                 }
+                val nextEvent = if (canLaunch) minOf(nextLaunchAt, deadline) else deadline
+                val future = cs.poll(minOf(nextEvent - now, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS)
+                    ?: continue
                 inFlight--
-                winner = runCatching { f.get() }.getOrNull()
-                if (winner == null && next < candidates.size) launch()
+                val result = runCatching { future.get() }.getOrNull()
+                checkClient()
+                if (result != null) {
+                    winner = result
+                    winnerFuture = future
+                    break
+                }
+                if (next < candidates.size) launch()
             }
         } finally {
-            // Попытка может игнорировать interrupt внутри TLS. Она сама закроет поздний результат.
             val losers = synchronized(gate) {
                 finished = true
-                produced.filter { it !== winner }.toList()
+                produced.filter { it !== winner }
             }
-            running.forEach { if (!it.isDone) it.cancel(true) }
+            running.forEach { (future, active) ->
+                if (future !== winnerFuture) {
+                    active.cancel()
+                    future.cancel(true)
+                }
+            }
             losers.forEach { runCatching { it.second.close() } }
         }
+        checkClientAfterRace(clientClosed, winner)
         return winner
+    }
+
+    private fun <T : AutoCloseable> checkClientAfterRace(clientClosed: () -> Boolean, winner: Pair<String, T>?) {
+        if (clientClosed()) {
+            runCatching { winner?.second?.close() }
+            throw CancellationException("Клиент отключился")
+        }
     }
 }

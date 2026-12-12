@@ -281,4 +281,6 @@
     <string name="autostart_card">Xiaomi выгружает прокси в фоне без разрешения «Автозапуск», даже когда экономия батареи отключена. Включите его для TG WS Proxy</string>
     <string name="autostart_open">Открыть</string>
     <string name="autostart_done">Готово</string>
+    <string name="label_cf_auto_port">Попробовать порт 80 при тайм-ауте TLS</string>
+    <string name="hint_cf_auto_port">Для обычного CF-прокси. При тайм-ауте на 443 пробует подключиться без TLS. Данные Telegram сохраняют шифрование MTProto.</string>
 </resources>

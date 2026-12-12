@@ -25,6 +25,7 @@ data class AppSettings(
     /** Через сколько секунд заменять готовые подключения пула свежими. */
     val poolMaxAge: Int = WsPool.DEFAULT_MAX_AGE_SEC,
     val noSecure: Boolean = true,
+    val cfAutoPort: Boolean = false,
     val allowLan: Boolean = false,
     val fakeTlsDomain: String = "",
     val verbose: Boolean = false,
@@ -45,6 +46,7 @@ data class AppSettings(
         cfProxyWorkerDomains = Domains.coerceList(cfWorkerDomains),
         cfProxyH2Media = cfH2,
         disableSecure = noSecure,
+        cfAutoPort = cfAutoPort,
         fakeTlsDomain = fakeTlsDomain.trim(),
     ).also { it.validate() }
 
@@ -85,6 +87,7 @@ object Settings {
             poolSize = prefs.getInt("poolSize", d.poolSize),
             poolMaxAge = prefs.getInt("poolMaxAge", d.poolMaxAge),
             noSecure = prefs.getBoolean("noSecure", d.noSecure),
+            cfAutoPort = prefs.getBoolean("cfAutoPort", d.cfAutoPort),
             allowLan = prefs.getBoolean("allowLan", d.allowLan),
             fakeTlsDomain = prefs.getString("fakeTlsDomain", d.fakeTlsDomain)!!,
             verbose = prefs.getBoolean("verbose", d.verbose),
@@ -106,6 +109,7 @@ object Settings {
             .putInt("poolSize", s.poolSize)
             .putInt("poolMaxAge", s.poolMaxAge)
             .putBoolean("noSecure", s.noSecure)
+            .putBoolean("cfAutoPort", s.cfAutoPort)
             .putBoolean("allowLan", s.allowLan)
             .putString("fakeTlsDomain", s.fakeTlsDomain)
             .putBoolean("verbose", s.verbose)

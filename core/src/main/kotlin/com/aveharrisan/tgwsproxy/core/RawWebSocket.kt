@@ -169,11 +169,11 @@ class RawWebSocket private constructor(private val socket: Socket, private val i
          */
         fun connect(
             host: String, domain: String, timeoutMs: Int = 10_000, path: String = Proto.WS_PATH,
-            sni: String? = null, secure: Boolean = true,
+            sni: String? = null, secure: Boolean = true, onSocket: (Socket) -> Unit = {},
         ): RawWebSocket {
             val fronting = sni != null
             val socket = Net.connect(host, if (secure) 443 else 80, minOf(timeoutMs, 10_000), secure,
-                sni = sni ?: domain, verifyHostname = !fronting)
+                sni = sni ?: domain, verifyHostname = !fronting, onSocket = onSocket)
             try {
                 socket.soTimeout = timeoutMs
                 val key = base64(Rnd.bytes(16))

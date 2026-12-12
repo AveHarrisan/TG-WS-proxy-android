@@ -25,6 +25,9 @@ class App : Application() {
         com.aveharrisan.tgwsproxy.core.Net.hostnameVerifier = { host, session ->
             HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session)
         }
+        com.aveharrisan.tgwsproxy.core.Net.watchPeer = { socket ->
+            if (Build.VERSION.SDK_INT >= 29) runCatching { watchPeer(socket) }.getOrNull() else null
+        }
         // В JDK интервалы keepalive задаются через jdk.net, на Android его нет — ставим напрямую через setsockopt.
         com.aveharrisan.tgwsproxy.core.Net.keepAliveTuner = { socket, idle, interval, count ->
             ParcelFileDescriptor.fromSocket(socket).use { pfd ->
@@ -65,5 +68,26 @@ class App : Application() {
 
         /** Приложение на экране: окно подтверждения установки можно показать сразу, а не уведомлением. */
         @Volatile var inForeground = false
+    }
+}
+
+/** Linux сообщает о FIN даже при непрочитанных данных в сокете. */
+private fun watchPeer(socket: java.net.Socket): com.aveharrisan.tgwsproxy.core.Net.PeerWatch {
+    val pfd = ParcelFileDescriptor.fromSocket(socket)
+    val readHangup = 0x2000 // POLLRDHUP из Linux UAPI
+    val pollFd = android.system.StructPollfd().apply {
+        fd = pfd.fileDescriptor
+        events = readHangup.toShort()
+    }
+    val fds = arrayOf(pollFd)
+    val mask = readHangup or OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL
+    return object : com.aveharrisan.tgwsproxy.core.Net.PeerWatch {
+        override fun disconnected(): Boolean = try {
+            Os.poll(fds, 0) > 0 && (pollFd.revents.toInt() and mask) != 0
+        } catch (_: android.system.ErrnoException) {
+            socket.isClosed
+        }
+
+        override fun close() { runCatching { pfd.close() } }
     }
 }

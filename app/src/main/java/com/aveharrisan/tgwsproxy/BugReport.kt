@@ -43,6 +43,12 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
 
             onStep("Собираем журнал…")
             val s = Settings.current
+            val cfMode = when {
+                !s.cfProxy -> "выключен"
+                s.noSecure -> "80"
+                s.cfAutoPort -> "443, при тайм-ауте 80"
+                else -> "443"
+            }
             val head = IssueReport.mask(buildString {
                 appendLine("### Что случилось")
                 appendLine(PROBLEM_PLACEHOLDER)
@@ -57,14 +63,14 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
                 appendLine("- Состояние: ${ProxyState.status.value}${ProxyState.error.value?.let { " — $it" } ?: ""}")
                 appendLine("- Статистика: ${Stats.summary()}")
                 appendLine("- Порт ${s.port}, DC→IP: ${s.dcIps.lines().filter { it.isNotBlank() }.joinToString(", ")}")
-                appendLine("- CF-прокси: ${yesNo(s.cfProxy)}, свои домены: ${if (s.cfDomains.isBlank()) "нет" else "есть"}, Worker: ${if (s.cfWorkerDomains.isBlank()) "нет" else "есть"}, HTTP/2 для медиа: ${yesNo(s.cfH2)}")
+                appendLine("- CF-прокси: ${yesNo(s.cfProxy)}, свои домены: ${if (s.cfDomains.isBlank()) "нет" else "есть"}, Worker: ${if (s.cfWorkerDomains.isBlank()) "нет" else "есть"}, режим порта: $cfMode, HTTP/2 для медиа активен: ${yesNo(cfg?.h2Enabled == true)}")
                 appendLine("- Пул ${s.poolSize}, замена через ${s.poolMaxAge} с, без TLS: ${yesNo(s.noSecure)}, доступ из сети: ${yesNo(s.allowLan)}, Fake TLS: ${yesNo(s.fakeTlsDomain.isNotBlank())}, автозапуск: ${yesNo(s.autostart)}")
                 val x = Experimental.current
                 appendLine("- Эксперимент: пул засыпает: ${yesNo(x.poolSleep)}, тихое уведомление: ${yesNo(x.quietNotification)}, Wi-Fi с энергосбережением: ${yesNo(x.wifiPowerSave)}, держать простаивающие: ${yesNo(x.tcpKeepalive)}, не засыпать: ${yesNo(s.wakeLock)}")
                 if (probe.isNotEmpty()) {
                     appendLine()
                     appendLine("### Проверка связи")
-                    probe.forEach { appendLine("- ${if (it.ok) "✅" else "❌"} ${it.method} · ${it.target} — ${if (it.ok) "${it.ms} мс" else it.detail}") }
+                    probe.forEach { appendLine("- ${if (it.ok) "✅" else "❌"} ${it.method} · ${it.target} — ${if (it.ok) "${it.ms} мс${it.detail.takeIf { detail -> detail.startsWith("порт ") }?.let { detail -> ", $detail" }.orEmpty()}" else it.detail}") }
                 }
                 currentCrash()?.let {
                     appendLine()
@@ -86,7 +92,7 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
                 appendLine()
                 appendLine("### Прокси")
                 appendLine("- ${ProxyState.status.value}${ProxyState.error.value?.let { " — $it" } ?: ""}; ${Stats.summary()}")
-                appendLine("- Порт ${s.port}, DC→IP: ${s.dcIps.lines().filter { it.isNotBlank() }.joinToString(", ")}; CF: ${yesNo(s.cfProxy)}, пул ${s.poolSize}, автозапуск: ${yesNo(s.autostart)}, не засыпать: ${yesNo(s.wakeLock)}")
+                appendLine("- Порт ${s.port}, DC→IP: ${s.dcIps.lines().filter { it.isNotBlank() }.joinToString(", ")}; CF: $cfMode, HTTP/2: ${yesNo(cfg?.h2Enabled == true)}, пул ${s.poolSize}, автозапуск: ${yesNo(s.autostart)}, не засыпать: ${yesNo(s.wakeLock)}")
                 if (x.any) appendLine("- Эксперимент: пул засыпает: ${yesNo(x.poolSleep)}, тихое уведомление: ${yesNo(x.quietNotification)}, Wi-Fi: ${yesNo(x.wifiPowerSave)}, держать простаивающие: ${yesNo(x.tcpKeepalive)}")
                 if (probe.isNotEmpty()) {
                     appendLine()

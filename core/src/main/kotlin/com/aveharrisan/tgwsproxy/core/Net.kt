@@ -15,6 +15,12 @@ object Net {
     /** Дополнительная проверка имени сертификата (на Android — системный верификатор). */
     @Volatile var hostnameVerifier: ((String, javax.net.ssl.SSLSession) -> Boolean)? = null
 
+    @Volatile var watchPeer: (Socket) -> PeerWatch? = { null }
+
+    interface PeerWatch : AutoCloseable {
+        fun disconnected(): Boolean
+    }
+
     fun tune(s: Socket) {
         runCatching { s.tcpNoDelay = true }
         runCatching { s.receiveBufferSize = bufferSize; s.sendBufferSize = bufferSize }
@@ -58,9 +64,10 @@ object Net {
      * [verifyHostname]=false — для доменного фронтинга: цепочка сертификатов проверяется,
      * а совпадение имени нет (как check_hostname=False в исходном проекте).
      */
-    fun connect(host: String, port: Int, timeoutMs: Int, tls: Boolean, sni: String? = null, verifyHostname: Boolean = true): Socket {
+    fun connect(host: String, port: Int, timeoutMs: Int, tls: Boolean, sni: String? = null, verifyHostname: Boolean = true, onSocket: (Socket) -> Unit = {}): Socket {
         val raw = Socket()
         try {
+            onSocket(raw)
             tune(raw)
             raw.connect(InetSocketAddress(host, port), timeoutMs)
             keepAlive(raw)

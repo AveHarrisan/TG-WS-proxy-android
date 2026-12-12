@@ -76,6 +76,26 @@ class CfRaceTest {
     }
 
     @Test
+    fun clientDepartureClosesPendingSocketWithoutMarkingDomainFailed() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val socket = java.net.Socket()
+        val checks = AtomicInteger()
+        kotlin.test.assertFailsWith<java.util.concurrent.CancellationException> {
+            CfRace.connect(listOf("pending", "spare"), clientClosed = {
+                started.count == 0L && checks.incrementAndGet() >= 2
+            }) { domain, attempt ->
+                assertEquals("pending", domain)
+                attempt.track(socket)
+                started.countDown()
+                Thread.sleep(5000)
+                Conn(domain)
+            }
+        }
+        assertTrue(socket.isClosed)
+        assertTrue(!Balancer.isCooling("pending"))
+    }
+
+    @Test
     fun allFailReturnsNull() {
         assertNull(CfRace.connect(listOf("a", "b")) { throw IOException("down") })
     }

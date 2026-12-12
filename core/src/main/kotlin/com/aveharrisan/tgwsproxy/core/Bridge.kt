@@ -81,7 +81,6 @@ class ClientConn(val socket: Socket, val input: InputStream, val output: OutputS
 
 class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWorkerPool) {
     private companion object {
-        const val CF_CONNECT_TIMEOUT_MS = 6000
         /**
          * От сервера ничего столько времени — соединение считаем мёртвым и закрываем, Telegram откроет новое.
          * Пинг WebSocket не шлём: сервер Telegram на него закрывает соединение (проверено 29.09.2026).
@@ -102,10 +101,12 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
 
     /** Пустые медиа-соединения через Cloudflare по HTTP/2; null — выключено. */
     @Volatile private var h2: CfH2Pool? = null
+    @Volatile private var cfPort = CfPort()
 
     /** Новый запуск прокси или смена сети: паузы TCP забываем, HTTP/2 открываем заново. */
     fun reset() {
         tcpFailures.clear(); tcpRetryAfter.clear(); tcpConnecting.clear()
+        cfPort = CfPort()
         h2?.close()
         h2 = if (cfg().h2Enabled) CfH2Pool() else null
     }
@@ -158,20 +159,29 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
                                 dc: Int, isMedia: Boolean, splitter: MsgSplitter?): Boolean {
         val mediaTag = if (isMedia) " media" else ""
         Log.d("[$label] DC$dc$mediaTag -> trying CF proxy")
-        val secure = !cfg().disableSecure
-        val won = CfRace.connect(Balancer.domainsForDc(dc)) { base ->
-            val domain = "kws$dc.$base"
-            RawWebSocket.connect(domain, domain, CF_CONNECT_TIMEOUT_MS, secure = secure)
+        val config = cfg()
+        val ports = cfPort
+        val won = Net.watchPeer(clt.socket).use { peer ->
+            CfRace.connect(Balancer.domainsForDc(dc),
+                clientClosed = { clt.socket.isClosed || peer?.disconnected() == true },
+            ) { base, attempt ->
+                ports.webSocket("kws$dc.$base", config, attempt::track)
+            }
         }
         if (won == null) {
+            Stats.cfFailures.incrementAndGet()
             Log.w("[$label] DC$dc$mediaTag CF-прокси: ни один домен не ответил")
             return false
         }
-        val (chosen, ws) = won
+        val (chosen, connection) = won
+        val ws = connection.ws
+        Log.d("[$label] DC$dc$mediaTag CF-прокси: порт ${connection.port}")
         if (Balancer.updateDomainForDc(dc, chosen)) Log.i("[$label] DC$dc$mediaTag CF-прокси: активный домен сменён на ${DomainCensor.apply(chosen)}")
         Stats.connectionsCfProxy.incrementAndGet()
-        ws.send(relayInit)
-        bridgeWs(clt, ws, label, ctx, dc, isMedia, splitter)
+        connection.use {
+            ws.send(relayInit)
+            bridgeWs(clt, ws, label, ctx, dc, isMedia, splitter)
+        }
         return true
     }
 

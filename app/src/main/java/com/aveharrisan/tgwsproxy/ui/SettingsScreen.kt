@@ -139,7 +139,7 @@ private fun SettingsForm(modifier: Modifier, onOpenExperimental: () -> Unit, onO
             label = { Text(stringResource(R.string.label_cf_domains)) }, isError = cfErr != null,
             trailingIcon = { IconButton(onClick = { onOpenHelp(HelpTopic.CF_DOMAIN) }) { Icon(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.cfdom_title)) } },
             supportingText = { Text(if (cfErr != null) stringResource(R.string.err_domain, cfErr) else stringResource(R.string.hint_cf_domains)) })
-        CfDomainCheck(s.cfDomains, secure = !s.noSecure, enabled = cfErr == null)
+        CfDomainCheck(s.cfDomains, secure = !s.noSecure, autoPort = s.cfAutoPort, enabled = cfErr == null)
         OutlinedTextField(s.cfWorkerDomains, { s = s.copy(cfWorkerDomains = it) }, Modifier.fillMaxWidth(),
             label = { Text(stringResource(R.string.label_worker)) }, isError = workerErr != null,
             // «?» — в «Справку»: как завести свой Worker.
@@ -149,6 +149,8 @@ private fun SettingsForm(modifier: Modifier, onOpenExperimental: () -> Unit, onO
         SwitchRow(stringResource(R.string.label_cf_h2), stringResource(R.string.hint_cf_h2), s.cfH2 && s.cfProxy && !s.noSecure,
             enabled = s.cfProxy && !s.noSecure) { s = s.copy(cfH2 = it) }
         SwitchRow(stringResource(R.string.label_nosecure), stringResource(R.string.hint_nosecure), s.noSecure) { s = s.copy(noSecure = it) }
+        SwitchRow(stringResource(R.string.label_cf_auto_port), stringResource(R.string.hint_cf_auto_port),
+            s.cfAutoPort && !s.noSecure, enabled = s.cfProxy && !s.noSecure) { s = s.copy(cfAutoPort = it) }
 
         Section(stringResource(R.string.sec_advanced))
         OutlinedTextField(poolText, { poolText = it.filter(Char::isDigit).take(2) }, Modifier.fillMaxWidth(),
@@ -250,7 +252,7 @@ private fun Section(title: String) {
 
 /** «Проверить домен» под полем своих доменов: по каждому датацентру — отвечает ли запись kws<DC>. */
 @Composable
-private fun CfDomainCheck(input: String, secure: Boolean, enabled: Boolean) {
+private fun CfDomainCheck(input: String, secure: Boolean, autoPort: Boolean, enabled: Boolean) {
     val scope = rememberCoroutineScope()
     val domains = remember(input) { Domains.coerceList(input) }
     var running by remember { mutableStateOf(false) }
@@ -263,7 +265,7 @@ private fun CfDomainCheck(input: String, secure: Boolean, enabled: Boolean) {
                 results = emptyList()
                 scope.launch {
                     results = withContext(Dispatchers.IO) {
-                        domains.map { d -> async { d to Diagnostics.probeCfDomain(d, secure) } }.awaitAll()
+                        domains.map { d -> async { d to Diagnostics.probeCfDomain(d, secure, autoPort = autoPort) } }.awaitAll()
                     }
                     running = false
                 }

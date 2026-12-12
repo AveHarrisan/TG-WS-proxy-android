@@ -36,19 +36,29 @@ object Diagnostics {
      * Проверка своего домена CF-прокси: для каждого датацентра — запись kws<DC>.<домен>.
      * Так сразу видно, какой DNS-записи не хватает. Для кнопки «Проверить домен» в настройках.
      */
-    fun probeCfDomain(base: String, secure: Boolean, timeoutMs: Int = 7000): List<Result> {
+    fun probeCfDomain(base: String, secure: Boolean, timeoutMs: Int = 7000, autoPort: Boolean = false): List<Result> {
+        val config = ProxyConfig(disableSecure = !secure, cfAutoPort = autoPort)
         val pool = Executors.newFixedThreadPool(CF_DOMAIN_DCS.size)
         try {
             return CF_DOMAIN_DCS.map { dc ->
                 pool.submit(Callable {
                     val d = "kws$dc.$base"
-                    measure("DC$dc", DomainCensor.apply(d)) { RawWebSocket.connect(d, d, timeoutMs, secure = secure).close(); "101" }
+                    measure("DC$dc", DomainCensor.apply(d)) { probeCfPort(d, config, timeoutMs) }
                 })
             }.map { it.get((timeoutMs + 3000).toLong(), TimeUnit.MILLISECONDS) }
         } finally {
             pool.shutdownNow()
         }
     }
+
+    private fun probeCfPort(host: String, config: ProxyConfig, timeoutMs: Int): String =
+        if (config.cfAutoPort && !config.disableSecure) {
+            CfPort().webSocket(host, config).use { "порт ${it.port}" }
+        } else {
+            RawWebSocket.connect(host, host, timeoutMs, secure = !config.disableSecure).use {
+                "порт ${if (config.disableSecure) 80 else 443}"
+            }
+        }
 
     /** Датацентры, для которых в своём домене нужны записи kws<DC>. */
     val CF_DOMAIN_DCS = listOf(1, 2, 3, 4, 5, 203)
@@ -69,7 +79,7 @@ object Diagnostics {
             for (base in domains.shuffled().take(3)) jobs += Callable {
                 measure("CF-прокси", DomainCensor.apply(base)) {
                     val d = "kws2.$base"
-                    RawWebSocket.connect(d, d, timeoutMs, secure = !config.disableSecure).close(); "101"
+                    probeCfPort(d, config, timeoutMs)
                 }
             }
         }
