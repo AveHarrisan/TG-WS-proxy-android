@@ -150,8 +150,8 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
             cfWorkerPool.connectOne(domains, dst, dc, timeoutMs = 10_000)?.first ?: return false
         }
         Stats.connectionsCfProxy.incrementAndGet()
-        ws.send(relayInit)
-        bridgeWs(clt, ws, label, ctx, dc, isMedia, null)
+        val route = if (pooled == null) "CF Worker" else "CF Worker pool, age=${ws.ageMillis}ms"
+        bridgeWs(clt, ws, label, ctx, dc, isMedia, null, route, relayInit)
         return true
     }
 
@@ -179,8 +179,7 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
         if (Balancer.updateDomainForDc(dc, chosen)) Log.i("[$label] DC$dc$mediaTag CF-прокси: активный домен сменён на ${DomainCensor.apply(chosen)}")
         Stats.connectionsCfProxy.incrementAndGet()
         connection.use {
-            ws.send(relayInit)
-            bridgeWs(clt, ws, label, ctx, dc, isMedia, splitter)
+            bridgeWs(clt, ws, label, ctx, dc, isMedia, splitter, "CF:${connection.port}", relayInit)
         }
         return true
     }
@@ -254,17 +253,21 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
     }
 
     /** Клиент (TCP) <-> Telegram (WS) с перешифровкой в обе стороны. */
-    fun bridgeWs(clt: ClientConn, ws: RawWebSocket, label: String, ctx: CryptoCtx,
-                 dc: Int?, isMedia: Boolean, splitter: MsgSplitter?) {
-        val dcTag = if (dc != null) "DC$dc${if (isMedia) "m" else ""}" else "DC?"
+    internal fun bridgeWs(
+        clt: ClientConn, ws: RawWebSocket, label: String, ctx: CryptoCtx,
+        dc: Int, isMedia: Boolean, splitter: MsgSplitter?, route: String, relayInit: ByteArray,
+    ) {
+        val dcTag = "DC$dc${if (isMedia) "m" else ""}"
         val start = System.nanoTime()
         var upBytes = 0L; var downBytes = 0L; var upPk = 0; var downPk = 0
         val reason = java.util.concurrent.atomic.AtomicReference("normal")
 
         val up = Thread({
             val buf = ByteArray(65536)
+            var side = "client"
             try {
                 while (true) {
+                    side = "client"
                     val n = clt.input.read(buf)
                     if (n < 0) {
                         reason.compareAndSet("normal", "client: closed")
@@ -274,6 +277,7 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
                     if (n == 0) continue
                     Stats.bytesUp.addAndGet(n.toLong()); upBytes += n; upPk++
                     ctx.cltDec.updateInPlace(buf, 0, n); ctx.tgEnc.updateInPlace(buf, 0, n)
+                    side = "upstream"
                     if (splitter != null) {
                         val parts = splitter.split(buf.copyOf(n))
                         when (parts.size) {
@@ -284,40 +288,48 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
                     } else ws.send(buf, 0, n)
                 }
             } catch (e: Exception) {
-                reason.compareAndSet("normal", "client: ${e.javaClass.simpleName}")
+                reason.compareAndSet("normal", "$side: ${e.javaClass.simpleName}")
             }
             ws.close()
             clt.close()
         }, "ws-up-$label")
         up.isDaemon = true
-        up.start()
 
         // Живость: 2 минуты от сервера ничего — соединение мёртвое (например, после смены сети).
         ws.setReadTimeout(IDLE_TIMEOUT_MS)
 
+        var side = "upstream"
         try {
+            ws.send(relayInit)
+            up.start()
             while (true) {
-                val data = ws.recv()
+                side = "upstream"
+                val data = try {
+                    ws.recv()
+                } catch (_: java.net.SocketTimeoutException) {
+                    reason.compareAndSet("normal", "upstream: нет ответа ${IDLE_TIMEOUT_MS / 1000} с")
+                    break
+                }
                 if (data == null) {
                     reason.compareAndSet("normal", "upstream: ws_close")
                     break
                 }
                 Stats.bytesDown.addAndGet(data.size.toLong()); downBytes += data.size; downPk++
                 ctx.tgDec.updateInPlace(data, 0, data.size); ctx.cltEnc.updateInPlace(data, 0, data.size)
+                side = "client"
                 clt.output.write(data)
                 clt.output.flush()
             }
-        } catch (e: java.net.SocketTimeoutException) {
-            reason.compareAndSet("normal", "upstream: нет ответа ${IDLE_TIMEOUT_MS / 1000} с")
         } catch (e: Exception) {
-            reason.compareAndSet("normal", "upstream: ${e.javaClass.simpleName}")
+            reason.compareAndSet("normal", "$side: ${e.javaClass.simpleName}")
         } finally {
             ws.close()
             clt.close()
             up.join(1000)
             val elapsed = (System.nanoTime() - start) / 1e9
             Log.d("[$label] $dcTag WS session closed (${reason.get()}): ^${humanBytes(upBytes)} ($upPk pkts) " +
-                "v${humanBytes(downBytes)} ($downPk pkts) in ${"%.1f".format(elapsed)}s")
+                "v${humanBytes(downBytes)} ($downPk pkts) in ${"%.1f".format(elapsed)}s" +
+                if (isMedia) " [route=$route]" else "")
         }
     }
 }

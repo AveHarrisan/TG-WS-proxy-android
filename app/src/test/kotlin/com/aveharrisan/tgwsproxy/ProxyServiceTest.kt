@@ -6,6 +6,7 @@ import java.net.ServerSocket
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,6 +53,12 @@ class ProxyServiceTest {
             replacement.get().onStartCommand(null, 0, 1)
             drainLifecycle()
             assertEquals(Status.RUNNING, ProxyState.status.value)
+            val ctx: Context = ApplicationProvider.getApplicationContext()
+            val lifecycleEvents = ConnectionHistory.recent(ctx)
+                .filter { it.endsWith("службы прокси") }
+                .map { it.substringAfter(" — ") }
+            assertEquals(listOf("Запуск службы прокси", "Остановка службы прокси", "Запуск службы прокси"), lifecycleEvents)
+            assertTrue(ProxyState.startedAt.value > 0)
         } finally {
             replacement.destroy()
             drainLifecycle()

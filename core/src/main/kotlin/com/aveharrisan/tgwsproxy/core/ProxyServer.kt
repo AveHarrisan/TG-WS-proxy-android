@@ -247,8 +247,9 @@ class ProxyServer(config: ProxyConfig) {
             }
             Log.d("[$label] DC$dc$mediaTag -> WS pool hit via $target")
             Stats.connectionsWs.incrementAndGet()
-            ws.send(relayInit)
-            bridge.bridgeWs(init.conn, ws, label, ctx, dc, isMedia, splitter())
+            val path = if (ws.fronted) "fronting" else "direct"
+            val route = "WS pool ($path), age=${ws.ageMillis}ms"
+            bridge.bridgeWs(init.conn, ws, label, ctx, dc, isMedia, splitter(), route, relayInit)
         } catch (_: java.util.concurrent.CancellationException) {
             Log.d("[$label] CF-подключение отменено: клиент отключился")
         } catch (_: InterruptedException) {

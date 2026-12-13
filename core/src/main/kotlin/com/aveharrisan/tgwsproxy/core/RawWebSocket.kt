@@ -13,7 +13,13 @@ class WsHandshakeError(val statusCode: Int, val statusLine: String, val location
 }
 
 /** Клиентский WebSocket поверх сырого сокета: бинарные кадры, маскирование, пинг-понг. */
-class RawWebSocket private constructor(private val socket: Socket, private val input: InputStream) : AutoCloseable {
+class RawWebSocket private constructor(
+    private val socket: Socket,
+    private val input: InputStream,
+    internal val fronted: Boolean,
+) : AutoCloseable {
+    private val openedAt = System.nanoTime()
+    internal val ageMillis: Long get() = (System.nanoTime() - openedAt) / 1_000_000
     private val output = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
     private val writeLock = Any()
     private val frag = java.io.ByteArrayOutputStream()
@@ -174,6 +180,12 @@ class RawWebSocket private constructor(private val socket: Socket, private val i
             val fronting = sni != null
             val socket = Net.connect(host, if (secure) 443 else 80, minOf(timeoutMs, 10_000), secure,
                 sni = sni ?: domain, verifyHostname = !fronting, onSocket = onSocket)
+            return upgrade(socket, domain, timeoutMs, path, fronting)
+        }
+
+        internal fun upgrade(
+            socket: Socket, domain: String, timeoutMs: Int, path: String, fronting: Boolean,
+        ): RawWebSocket {
             try {
                 socket.soTimeout = timeoutMs
                 val key = base64(Rnd.bytes(16))
@@ -192,7 +204,7 @@ class RawWebSocket private constructor(private val socket: Socket, private val i
                 val status = lines[0].split(' ', limit = 3).getOrNull(1)?.toIntOrNull() ?: 0
                 if (status == 101) {
                     socket.soTimeout = 0
-                    return RawWebSocket(socket, input)
+                    return RawWebSocket(socket, input, fronting)
                 }
                 val location = lines.drop(1).firstOrNull { it.lowercase().startsWith("location:") }?.substringAfter(':')?.trim()
                 throw WsHandshakeError(status, lines[0], location)

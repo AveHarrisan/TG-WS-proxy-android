@@ -17,6 +17,25 @@ class BugReportTest {
     private val ctx: Context = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun boundedHistorySurvivesProcessInitialization() {
+        repeat(40) { ConnectionHistory.record(ctx, "Тест сети $it") }
+        val unexpected = Settings.current.secret
+        ConnectionHistory.record(ctx, "secret=$unexpected")
+        ConnectionHistory.processStarted(ctx)
+
+        val entries = ConnectionHistory.recent(ctx)
+        org.junit.Assert.assertEquals(32, entries.size)
+        assertTrue(entries.first().endsWith("Тест сети 10"))
+        assertTrue(entries.last().endsWith("Запуск процесса"))
+
+        val report = BugReport.collect(ctx, withProbe = false).fullText
+        assertTrue(report.contains("### Запуски и сеть"))
+        assertTrue(report.contains("VPN для приложения:"))
+        assertTrue(report.contains("Последний запуск службы прокси:"))
+        assertFalse(report.contains(unexpected))
+    }
+
+    @Test
     fun reportHasContextAndNoSecret() {
         val secret = Settings.current.secret
         Log.i("Ссылка для Telegram: ${Settings.current.localLink()}")

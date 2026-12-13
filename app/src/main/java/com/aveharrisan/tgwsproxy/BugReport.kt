@@ -49,6 +49,11 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
                 s.cfAutoPort -> "443, при тайм-ауте 80"
                 else -> "443"
             }
+            val cm = ctx.getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val processStart = ConnectionHistory.formatTime(ConnectionHistory.processStartedAt)
+            val serviceStart = ConnectionHistory.formatTime(ProxyState.startedAt.value)
+            val history = ConnectionHistory.recent(ctx)
             val head = IssueReport.mask(buildString {
                 appendLine("### Что случилось")
                 appendLine(PROBLEM_PLACEHOLDER)
@@ -56,7 +61,8 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
                 appendLine("### Устройство")
                 appendLine("- Приложение: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})${if (BuildConfig.DEBUG) ", отладочная сборка" else ""}")
                 appendLine("- Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}")
-                appendLine("- Сеть: ${network(ctx)}")
+                appendLine("- Сеть: ${ConnectionHistory.describe(caps)}")
+                appendLine("- VPN для приложения: ${caps?.let { yesNo(it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) } ?: "неизвестно"}")
                 appendLine("- Уведомления: ${yesNo(notifOk(ctx))}, экономия батареи отключена: ${yesNo(batteryOk(ctx))}, кнопка в шторке: ${yesNo(TileAdder.added.value)}")
                 appendLine()
                 appendLine("### Прокси")
@@ -65,8 +71,15 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
                 appendLine("- Порт ${s.port}, DC→IP: ${s.dcIps.lines().filter { it.isNotBlank() }.joinToString(", ")}")
                 appendLine("- CF-прокси: ${yesNo(s.cfProxy)}, свои домены: ${if (s.cfDomains.isBlank()) "нет" else "есть"}, Worker: ${if (s.cfWorkerDomains.isBlank()) "нет" else "есть"}, режим порта: $cfMode, HTTP/2 для медиа активен: ${yesNo(cfg?.h2Enabled == true)}")
                 appendLine("- Пул ${s.poolSize}, замена через ${s.poolMaxAge} с, без TLS: ${yesNo(s.noSecure)}, доступ из сети: ${yesNo(s.allowLan)}, Fake TLS: ${yesNo(s.fakeTlsDomain.isNotBlank())}, автозапуск: ${yesNo(s.autostart)}")
+                appendLine("- Запуск процесса: $processStart")
+                appendLine("- Последний запуск службы прокси: $serviceStart")
                 val x = Experimental.current
                 appendLine("- Эксперимент: пул засыпает: ${yesNo(x.poolSleep)}, тихое уведомление: ${yesNo(x.quietNotification)}, Wi-Fi с энергосбережением: ${yesNo(x.wifiPowerSave)}, держать простаивающие: ${yesNo(x.tcpKeepalive)}, не засыпать: ${yesNo(s.wakeLock)}")
+                if (history.isNotEmpty()) {
+                    appendLine()
+                    appendLine("### Запуски и сеть")
+                    history.forEach { appendLine("- $it") }
+                }
                 if (probe.isNotEmpty()) {
                     appendLine()
                     appendLine("### Проверка связи")
@@ -87,7 +100,7 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
                 appendLine()
                 appendLine("### Устройство")
                 appendLine("- Приложение: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                appendLine("- Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}, сеть: ${network(ctx)}")
+                appendLine("- Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}, сеть: ${ConnectionHistory.describe(caps)}")
                 appendLine("- Уведомления: ${yesNo(notifOk(ctx))}, без экономии батареи: ${yesNo(batteryOk(ctx))}, кнопка в шторке: ${yesNo(TileAdder.added.value)}")
                 appendLine()
                 appendLine("### Прокси")
@@ -127,15 +140,5 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
         private fun batteryOk(ctx: Context) =
             (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
 
-        private fun network(ctx: Context): String {
-            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return "неизвестно"
-            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "нет подключения"
-            val parts = ArrayList<String>()
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) parts += "Wi-Fi"
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) parts += "мобильная"
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) parts += "VPN"
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) parts += "Ethernet"
-            return parts.ifEmpty { listOf("другая") }.joinToString(" + ")
-        }
     }
 }

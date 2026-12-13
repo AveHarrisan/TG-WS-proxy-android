@@ -67,7 +67,9 @@ class ProxyService : Service() {
                 server = srv
                 Log.i("Ссылка для Telegram: ${s.localLink()}")
                 if (s.wakeLock) acquireLocks()
-                ProxyState.startedAt.value = System.currentTimeMillis()
+                val startedAt = System.currentTimeMillis()
+                ProxyState.startedAt.value = startedAt
+                ConnectionHistory.record(this, "Запуск службы прокси", startedAt)
                 ProxyState.status.value = Status.RUNNING
                 watchNetwork()
                 RunMarker.set(this, true)
@@ -108,6 +110,9 @@ class ProxyService : Service() {
         if (netCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
+            private var lastNetwork: Network? = null
+            private var lastDescription: String? = null
+
             override fun onAvailable(network: Network) {
                 val prev = currentNet
                 currentNet = network
@@ -118,8 +123,22 @@ class ProxyService : Service() {
                     ticker.schedule({ server?.onNetworkChanged(what) }, 2, TimeUnit.SECONDS)
                 }
             }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (network != currentNet) return
+                val description = ConnectionHistory.describe(caps)
+                if (network == lastNetwork && description == lastDescription) return
+                val event = if (lastNetwork == null) "Сеть службы" else "Изменение сети службы"
+                lastNetwork = network
+                lastDescription = description
+                ConnectionHistory.record(this@ProxyService, "$event: $description")
+            }
+
             override fun onLost(network: Network) {
-                if (network == currentNet) netLost = true
+                if (network != currentNet) return
+                netLost = true
+                lastNetwork = null
+                lastDescription = null
+                ConnectionHistory.record(this@ProxyService, "Сеть службы потеряна")
             }
         }
         runCatching { cm.registerDefaultNetworkCallback(cb) }.onSuccess { netCallback = cb }
@@ -147,7 +166,10 @@ class ProxyService : Service() {
             unwatchNetwork()
             tick?.cancel(false)
             try {
-                server?.stop()
+                server?.let {
+                    it.stop()
+                    ConnectionHistory.record(this, "Остановка службы прокси")
+                }
             } finally {
                 server = null
                 releaseLocks()

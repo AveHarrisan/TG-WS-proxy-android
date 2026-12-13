@@ -13,6 +13,7 @@ import javax.net.ssl.HttpsURLConnection
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        ConnectionHistory.processStarted(this)
         LogFile.init(this)
         Settings.init(this)
         Experimental.init(this)
