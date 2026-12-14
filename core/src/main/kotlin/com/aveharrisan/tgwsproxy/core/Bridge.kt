@@ -256,6 +256,7 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
     internal fun bridgeWs(
         clt: ClientConn, ws: RawWebSocket, label: String, ctx: CryptoCtx,
         dc: Int, isMedia: Boolean, splitter: MsgSplitter?, route: String, relayInit: ByteArray,
+        onMediaOutcome: ((MediaOutcome) -> Unit)? = null,
     ) {
         val dcTag = "DC$dc${if (isMedia) "m" else ""}"
         val start = System.nanoTime()
@@ -299,6 +300,7 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
         ws.setReadTimeout(IDLE_TIMEOUT_MS)
 
         var side = "upstream"
+        var mediaOutcomeReported = false
         try {
             ws.send(relayInit)
             up.start()
@@ -319,6 +321,10 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
                 side = "client"
                 clt.output.write(data)
                 clt.output.flush()
+                if (onMediaOutcome != null && !mediaOutcomeReported && downBytes >= 1024) {
+                    mediaOutcomeReported = true
+                    onMediaOutcome(MediaOutcome.DATA)
+                }
             }
         } catch (e: Exception) {
             reason.compareAndSet("normal", "$side: ${e.javaClass.simpleName}")
@@ -327,6 +333,11 @@ class Bridge(private val cfg: () -> ProxyConfig, private val cfWorkerPool: CfWor
             clt.close()
             up.join(1000)
             val elapsed = (System.nanoTime() - start) / 1e9
+            if (onMediaOutcome != null && !mediaOutcomeReported) {
+                val earlyClose = elapsed <= 0.2 && downBytes <= 200 &&
+                    (reason.get() == "upstream: EOFException" || reason.get() == "upstream: ws_close")
+                onMediaOutcome(if (earlyClose) MediaOutcome.EARLY_CLOSE else MediaOutcome.OTHER)
+            }
             Log.d("[$label] $dcTag WS session closed (${reason.get()}): ^${humanBytes(upBytes)} ($upPk pkts) " +
                 "v${humanBytes(downBytes)} ($downPk pkts) in ${"%.1f".format(elapsed)}s" +
                 if (isMedia) " [route=$route]" else "")

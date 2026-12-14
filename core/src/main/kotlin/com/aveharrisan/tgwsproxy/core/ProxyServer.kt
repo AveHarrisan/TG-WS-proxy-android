@@ -31,6 +31,7 @@ class ProxyServer(config: ProxyConfig) {
     private val wsPool = WsPool({ this.config }, io, sched)
     private val cfWorkerPool = CfWorkerPool({ this.config }, io)
     private val bridge = Bridge({ this.config }, cfWorkerPool)
+    private val mediaRoute = MediaRoute()
 
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
 
@@ -111,6 +112,7 @@ class ProxyServer(config: ProxyConfig) {
     fun onNetworkChanged(what: String) {
         if (!running) return
         Log.i("Сеть сменилась ($what) — переподключаю соединения")
+        mediaRoute.reset()
         clients.forEach { runCatching { it.close() } }
         bridge.reset()
         wsPool.reset(); cfWorkerPool.reset(); Balancer.resetHealth()
@@ -123,6 +125,7 @@ class ProxyServer(config: ProxyConfig) {
         runCatching { server?.close() }
         server = null
         CfDomains.stopRefresh()
+        mediaRoute.reset()
         clients.forEach { runCatching { it.close() } }
         clients.clear()
         wsPool.reset()
@@ -234,22 +237,35 @@ class ProxyServer(config: ProxyConfig) {
             // раньше на сети, где IP Telegram закрыт, каждое новое соединение висело 5 с («тупит», 12.10.2026).
             // Пул пополняется в фоне и сам реже стучится к адресу, который не отвечает (как у Flowseal с 04.10.2026).
             val target = c.dcRedirects[dc]
+            val auto = c.autoMediaRoute && c.poolSize > 0 && c.fallbackCfProxy && isMedia && !isTestDc && target != null
+            val permit = if (auto) mediaRoute.begin(dc) else null
+            val preferFallback = auto && permit == null
+            fun fallback(): Boolean {
+                if (!bridge.doFallback(init.conn, relayInit, label, dc, isTestDc, isMedia, ctx, splitter(), hs.protoTag)) return false
+                Log.d("[$label] DC$dc$mediaTag fallback закрыт")
+                return true
+            }
+            if (preferFallback) {
+                Log.d("[$label] DC$dc$mediaTag авторежим: запасной маршрут")
+                if (fallback()) return
+            }
             val ws = if (target != null) wsPool.get(dc, isMedia, isTestDc, target) else null
             if (ws == null) {
-                Log.d("[$label] DC$dc$mediaTag ${if (target == null) "нет в настройках" else "в пуле нет готового WS"} -> fallback")
-                if (bridge.doFallback(init.conn, relayInit, label, dc, isTestDc, isMedia, ctx, splitter(), hs.protoTag))
-                    Log.d("[$label] DC$dc$mediaTag fallback закрыт")
-                else {
-                    Stats.noRoute.incrementAndGet()
-                    Log.w("[$label] DC$dc$mediaTag обходных путей не осталось")
+                permit?.let(mediaRoute::noSocket)
+                if (!preferFallback) {
+                    Log.d("[$label] DC$dc$mediaTag ${if (target == null) "нет в настройках" else "в пуле нет готового WS"} -> fallback")
+                    if (fallback()) return
                 }
+                Stats.noRoute.incrementAndGet()
+                Log.w("[$label] DC$dc$mediaTag обходных путей не осталось")
                 return
             }
             Log.d("[$label] DC$dc$mediaTag -> WS pool hit via $target")
             Stats.connectionsWs.incrementAndGet()
             val path = if (ws.fronted) "fronting" else "direct"
             val route = "WS pool ($path), age=${ws.ageMillis}ms"
-            bridge.bridgeWs(init.conn, ws, label, ctx, dc, isMedia, splitter(), route, relayInit)
+            bridge.bridgeWs(init.conn, ws, label, ctx, dc, isMedia, splitter(), route, relayInit,
+                permit?.let { { outcome -> mediaRoute.finish(it, outcome) } })
         } catch (_: java.util.concurrent.CancellationException) {
             Log.d("[$label] CF-подключение отменено: клиент отключился")
         } catch (_: InterruptedException) {

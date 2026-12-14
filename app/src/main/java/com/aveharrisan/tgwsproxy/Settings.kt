@@ -22,6 +22,7 @@ data class AppSettings(
     /** Медиа через CF-прокси одним соединением HTTP/2. */
     val cfH2: Boolean = true,
     val poolSize: Int = 4,
+    val autoMediaRoute: Boolean = true,
     /** Через сколько секунд заменять готовые подключения пула свежими. */
     val poolMaxAge: Int = WsPool.DEFAULT_MAX_AGE_SEC,
     val noSecure: Boolean = true,
@@ -40,6 +41,7 @@ data class AppSettings(
         secret = secret,
         dcRedirects = DcIpParser.parse(dcIps.lines()),
         poolSize = poolSize,
+        autoMediaRoute = autoMediaRoute,
         poolMaxAgeSec = poolMaxAge,
         fallbackCfProxy = cfProxy,
         cfProxyUserDomains = Domains.coerceList(cfDomains),
@@ -71,6 +73,11 @@ object Settings {
                 .putBoolean("plainCfDefaultApplied", true).apply()
         }
         val d = AppSettings()
+        if (!prefs.contains("autoMediaRoute")) {
+            val migration = prefs.edit().putBoolean("autoMediaRoute", true)
+            if (prefs.getInt("poolSize", d.poolSize) == 0) migration.putInt("poolSize", d.poolSize)
+            migration.apply()
+        }
         var secret = prefs.getString("secret", null)
         if (secret.isNullOrBlank()) {
             secret = Rnd.bytes(16).toHex()
@@ -85,6 +92,7 @@ object Settings {
             cfDomains = prefs.getString("cfDomains", d.cfDomains)!!,
             cfWorkerDomains = prefs.getString("cfWorkerDomains", d.cfWorkerDomains)!!,
             poolSize = prefs.getInt("poolSize", d.poolSize),
+            autoMediaRoute = prefs.getBoolean("autoMediaRoute", d.autoMediaRoute),
             poolMaxAge = prefs.getInt("poolMaxAge", d.poolMaxAge),
             noSecure = prefs.getBoolean("noSecure", d.noSecure),
             cfAutoPort = prefs.getBoolean("cfAutoPort", d.cfAutoPort),
@@ -107,6 +115,7 @@ object Settings {
             .putString("cfDomains", s.cfDomains)
             .putString("cfWorkerDomains", s.cfWorkerDomains)
             .putInt("poolSize", s.poolSize)
+            .putBoolean("autoMediaRoute", s.autoMediaRoute)
             .putInt("poolMaxAge", s.poolMaxAge)
             .putBoolean("noSecure", s.noSecure)
             .putBoolean("cfAutoPort", s.cfAutoPort)

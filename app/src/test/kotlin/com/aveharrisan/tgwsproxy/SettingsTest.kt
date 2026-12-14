@@ -2,6 +2,7 @@ package com.aveharrisan.tgwsproxy
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -33,6 +34,18 @@ class SettingsTest {
         Settings.init(ctx)
         assertTrue(Settings.current.noSecure)
         assertTrue(prefs.getBoolean("noSecure", false))
+    }
+
+    @Test fun enablesAutoMediaAndRestoresPoolOnlyOnceOnUpgrade() {
+        prefs.edit().putInt("poolSize", 0).commit()
+        Settings.init(ctx)
+        assertEquals(4, Settings.current.poolSize)
+        assertTrue(Settings.current.toConfig().autoMediaRoute)
+
+        Settings.save(Settings.current.copy(poolSize = 0, autoMediaRoute = false))
+        Settings.init(ctx)
+        assertEquals(0, Settings.current.poolSize)
+        assertFalse(Settings.current.toConfig().autoMediaRoute)
     }
 
     @Test fun explicitTlsChoiceAfterMigrationSurvivesNextLaunch() {

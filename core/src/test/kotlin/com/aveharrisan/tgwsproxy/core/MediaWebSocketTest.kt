@@ -9,6 +9,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertContains
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class MediaWebSocketTest {
     @Test
@@ -27,7 +29,29 @@ class MediaWebSocketTest {
         assertContains(log, "[route=WS pool (direct), age=")
     }
 
-    private fun session(payload: ByteArray?): String {
+    @Test
+    fun earlyWebSocketClosesPausePoolAndSuccessfulProbeRecoversIt() {
+        var time = 0L
+        val route = MediaRoute { time }
+        repeat(4) {
+            val permit = assertNotNull(route.begin(2))
+            session(null) { route.finish(permit, it) }
+        }
+        assertNull(route.begin(2))
+        session(ByteArray(1024), route = "CF:80")
+        assertNull(route.begin(2))
+
+        time = 30_000
+        val probe = assertNotNull(route.begin(2))
+        session(ByteArray(1024)) { route.finish(probe, it) }
+        assertNotNull(route.begin(2))
+    }
+
+    private fun session(
+        payload: ByteArray?,
+        route: String = "WS pool (direct)",
+        onMediaOutcome: ((MediaOutcome) -> Unit)? = null,
+    ): String {
         val executor = Executors.newFixedThreadPool(3)
         val localhost = InetAddress.getLoopbackAddress()
         val messages = mutableListOf<String>()
@@ -63,9 +87,11 @@ class MediaWebSocketTest {
                         val ws = RawWebSocket.upgrade(Socket(localhost, upstream.localPort), "localhost", 5000, "/", false)
                         listener.accept().use { socket ->
                             val client = ClientConn(socket, socket.getInputStream(), socket.getOutputStream())
-                            val route = "WS pool (direct), age=${ws.ageMillis}ms"
-                            Bridge(config, CfWorkerPool(config, executor))
-                                .bridgeWs(client, ws, "test", crypto, 2, true, null, route, ByteArray(64))
+                            Bridge(config, CfWorkerPool(config, executor)).bridgeWs(
+                                client, ws, "test", crypto, 2, true, null,
+                                if (route == "CF:80") route else "$route, age=${ws.ageMillis}ms",
+                                ByteArray(64), onMediaOutcome,
+                            )
                         }
                     }
                     Socket(localhost, listener.localPort).use { client ->

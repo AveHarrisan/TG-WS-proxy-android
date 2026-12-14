@@ -157,6 +157,13 @@ private fun SettingsForm(modifier: Modifier, onOpenExperimental: () -> Unit, onO
             label = { Text(stringResource(R.string.label_pool)) }, singleLine = true, isError = poolErr,
             supportingText = { Text(stringResource(if (poolErr) R.string.err_pool else R.string.hint_pool)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        val autoMediaAvailable = s.cfProxy && (poolText.toIntOrNull() ?: 0) > 0
+        SwitchRow(
+            stringResource(R.string.label_auto_media_route),
+            stringResource(R.string.hint_auto_media_route),
+            s.autoMediaRoute && autoMediaAvailable,
+            enabled = autoMediaAvailable,
+        ) { s = s.copy(autoMediaRoute = it) }
         PoolAgeChoice(s.poolMaxAge, poolSize = poolText.toIntOrNull() ?: 0,
             dcCount = runCatching { DcIpParser.parse(s.dcIps.lines()).size }.getOrDefault(0)) { s = s.copy(poolMaxAge = it) }
         SwitchRow(stringResource(R.string.label_lan), stringResource(R.string.hint_lan), s.allowLan) { s = s.copy(allowLan = it) }
