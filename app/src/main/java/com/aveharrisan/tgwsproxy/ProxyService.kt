@@ -62,7 +62,7 @@ class ProxyService : Service() {
             if (server != null) return@execute
             try {
                 val cfg = s.toConfig()
-                val srv = ProxyServer(cfg)
+                val srv = ProxyServer(cfg) { event -> ConnectionHistory.record(this, event) }
                 srv.start()
                 server = srv
                 Log.i("Ссылка для Telegram: ${s.localLink()}")
@@ -120,7 +120,11 @@ class ProxyService : Service() {
                     netLost = false
                     val what = describe(cm, network)
                     // Даём сети пару секунд устояться: сразу после переключения DNS и маршруты ещё не готовы.
-                    ticker.schedule({ server?.onNetworkChanged(what) }, 2, TimeUnit.SECONDS)
+                    val changingServer = server
+                    changingServer?.cancelRecoveryCheck()
+                    ticker.schedule({
+                        if (server === changingServer) changingServer?.onNetworkChanged(what)
+                    }, 2, TimeUnit.SECONDS)
                 }
             }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -136,6 +140,7 @@ class ProxyService : Service() {
             override fun onLost(network: Network) {
                 if (network != currentNet) return
                 netLost = true
+                server?.cancelRecoveryCheck()
                 lastNetwork = null
                 lastDescription = null
                 ConnectionHistory.record(this@ProxyService, "Сеть службы потеряна")

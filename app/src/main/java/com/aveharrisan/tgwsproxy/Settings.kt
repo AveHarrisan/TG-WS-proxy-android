@@ -23,6 +23,7 @@ data class AppSettings(
     val cfH2: Boolean = true,
     val poolSize: Int = 4,
     val autoMediaRoute: Boolean = true,
+    val autoRecovery: Boolean = true,
     /** Через сколько секунд заменять готовые подключения пула свежими. */
     val poolMaxAge: Int = WsPool.DEFAULT_MAX_AGE_SEC,
     val noSecure: Boolean = true,
@@ -42,6 +43,7 @@ data class AppSettings(
         dcRedirects = DcIpParser.parse(dcIps.lines()),
         poolSize = poolSize,
         autoMediaRoute = autoMediaRoute,
+        autoRecovery = autoRecovery,
         poolMaxAgeSec = poolMaxAge,
         fallbackCfProxy = cfProxy,
         cfProxyUserDomains = Domains.coerceList(cfDomains),
@@ -93,6 +95,7 @@ object Settings {
             cfWorkerDomains = prefs.getString("cfWorkerDomains", d.cfWorkerDomains)!!,
             poolSize = prefs.getInt("poolSize", d.poolSize),
             autoMediaRoute = prefs.getBoolean("autoMediaRoute", d.autoMediaRoute),
+            autoRecovery = prefs.getBoolean("autoRecovery", d.autoRecovery),
             poolMaxAge = prefs.getInt("poolMaxAge", d.poolMaxAge),
             noSecure = prefs.getBoolean("noSecure", d.noSecure),
             cfAutoPort = prefs.getBoolean("cfAutoPort", d.cfAutoPort),
@@ -116,6 +119,7 @@ object Settings {
             .putString("cfWorkerDomains", s.cfWorkerDomains)
             .putInt("poolSize", s.poolSize)
             .putBoolean("autoMediaRoute", s.autoMediaRoute)
+            .putBoolean("autoRecovery", s.autoRecovery)
             .putInt("poolMaxAge", s.poolMaxAge)
             .putBoolean("noSecure", s.noSecure)
             .putBoolean("cfAutoPort", s.cfAutoPort)

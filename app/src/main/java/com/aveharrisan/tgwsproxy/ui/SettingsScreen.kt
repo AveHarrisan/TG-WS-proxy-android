@@ -172,6 +172,8 @@ private fun SettingsForm(modifier: Modifier, onOpenExperimental: () -> Unit, onO
             supportingText = { Text(stringResource(if (tlsErr) R.string.err_faketls else R.string.hint_faketls)) })
 
         Section(stringResource(R.string.sec_behavior))
+        SwitchRow(stringResource(R.string.label_auto_recovery), stringResource(R.string.hint_auto_recovery),
+            s.autoRecovery) { s = s.copy(autoRecovery = it) }
         SwitchRow(stringResource(R.string.label_autostart), stringResource(R.string.hint_autostart), s.autostart) { s = s.copy(autostart = it) }
         SwitchRow(stringResource(R.string.label_wakelock), stringResource(R.string.hint_wakelock), s.wakeLock) { s = s.copy(wakeLock = it) }
         SwitchRow(stringResource(R.string.label_show_notif), stringResource(if (s.showNotification) R.string.hint_show_notif_on else R.string.hint_show_notif_off),

@@ -48,6 +48,14 @@ class SettingsTest {
         assertFalse(Settings.current.toConfig().autoMediaRoute)
     }
 
+    @Test fun autoRecoveryIsEnabledByDefaultAndCanBeDisabled() {
+        Settings.init(ctx)
+        assertTrue(Settings.current.toConfig().autoRecovery)
+        Settings.save(Settings.current.copy(autoRecovery = false))
+        Settings.init(ctx)
+        assertFalse(Settings.current.toConfig().autoRecovery)
+    }
+
     @Test fun explicitTlsChoiceAfterMigrationSurvivesNextLaunch() {
         Settings.init(ctx)
         Settings.save(Settings.current.copy(noSecure = false))

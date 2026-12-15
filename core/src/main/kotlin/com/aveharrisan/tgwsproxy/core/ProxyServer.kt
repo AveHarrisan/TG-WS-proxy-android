@@ -13,6 +13,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -21,17 +22,49 @@ import java.util.concurrent.atomic.AtomicInteger
  * Локальный MTProto-прокси: Telegram подключается сюда, а мы ведём трафик к датацентрам
  * через WebSocket (kws*.web.telegram.org), при неудаче — через Cloudflare или напрямую по TCP.
  */
-class ProxyServer(config: ProxyConfig) {
+class ProxyServer internal constructor(
+    config: ProxyConfig,
+    private val recoveryWindowMs: Long,
+    private val recoveryCooldownMs: Long,
+    private val onAutoRecovery: (String) -> Unit,
+) {
+    constructor(config: ProxyConfig, onAutoRecovery: (String) -> Unit = {}) :
+        this(config, 20_000, 120_000, onAutoRecovery)
+
     @Volatile var config: ProxyConfig = config
         private set
 
     private val threadNo = AtomicInteger()
     private val io = Executors.newCachedThreadPool(daemon("tgws-io"))
     private val sched: ScheduledExecutorService = Executors.newScheduledThreadPool(2, daemon("tgws-sched"))
-    private val wsPool = WsPool({ this.config }, io, sched)
-    private val cfWorkerPool = CfWorkerPool({ this.config }, io)
-    private val bridge = Bridge({ this.config }, cfWorkerPool)
-    private val mediaRoute = MediaRoute()
+    private inner class Routes {
+        val wsPool = WsPool({ config }, io, sched)
+        val workerPool = CfWorkerPool({ config }, io)
+        val bridge = Bridge({ config }, workerPool)
+        val mediaRoute = MediaRoute()
+
+        fun start() {
+            bridge.reset()
+            wsPool.warmup()
+            workerPool.warmup()
+        }
+
+        fun close() {
+            mediaRoute.reset()
+            wsPool.reset()
+            workerPool.reset()
+            bridge.close()
+        }
+    }
+
+    private class RecoveryWindow(val bytesDown: Long, val startedAt: Long) {
+        var failures = 1
+        lateinit var check: ScheduledFuture<*>
+    }
+
+    @Volatile private var routes = Routes()
+    private var recoveryWindow: RecoveryWindow? = null
+    private var lastRecoveryAt: Long? = null
 
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
 
@@ -58,7 +91,6 @@ class ProxyServer(config: ProxyConfig) {
         config.validate()
         Net.bufferSize = config.bufferSize
         Stats.reset()
-        bridge.reset()
         server = bind()
         running = true
 
@@ -67,8 +99,7 @@ class ProxyServer(config: ProxyConfig) {
         sched.scheduleWithFixedDelay({
             Log.d("stats: ${Stats.summary()}")
         }, 60, 60, TimeUnit.SECONDS)
-        wsPool.warmup()
-        cfWorkerPool.warmup()
+        routes.start()
 
         acceptThread = Thread(::acceptLoop, "tgws-accept").apply { isDaemon = true; start() }
     }
@@ -83,9 +114,16 @@ class ProxyServer(config: ProxyConfig) {
             val srv = server ?: break
             try {
                 val s = srv.accept()
-                clients += s
+                val currentRoutes = synchronized(this) {
+                    if (!running) {
+                        s.close()
+                        return
+                    }
+                    clients += s
+                    routes
+                }
                 io.execute {
-                    try { handleClient(s) } finally { clients -= s; runCatching { s.close() } }
+                    try { handleClient(s, currentRoutes) } finally { clients -= s; runCatching { s.close() } }
                 }
             } catch (e: Exception) {
                 if (!running) break
@@ -103,34 +141,70 @@ class ProxyServer(config: ProxyConfig) {
         }
     }
 
+    /** Старые соединения закрываются при смене сети, чтобы Telegram открыл новые. */
     @Synchronized
-    /**
-     * Сеть сменилась (Wi-Fi ↔ мобильная): соединения, открытые через старую сеть, мертвы, но об этом
-     * никто не знает. Делаем то же, что человек, переподключая интернет: закрываем соединения
-     * Telegram (он сразу откроет новые), сбрасываем пул, паузы и накопленные отказы доменов.
-     */
     fun onNetworkChanged(what: String) {
         if (!running) return
+        cancelRecoveryCheck()
         Log.i("Сеть сменилась ($what) — переподключаю соединения")
-        mediaRoute.reset()
-        clients.forEach { runCatching { it.close() } }
-        bridge.reset()
-        wsPool.reset(); cfWorkerPool.reset(); Balancer.resetHealth()
-        wsPool.warmup(); cfWorkerPool.warmup()
+        reconnectClients()
     }
 
+    private fun reconnectClients() {
+        val oldRoutes = routes
+        clients.forEach { runCatching { it.close() } }
+        oldRoutes.close()
+        Balancer.resetHealth()
+        routes = Routes().also { it.start() }
+    }
+
+    @Synchronized
+    private fun routeFailed(failedRoutes: Routes) {
+        if (!running || !config.autoRecovery || routes !== failedRoutes) return
+        val now = System.nanoTime()
+        val last = lastRecoveryAt
+        if (last != null && now - last < TimeUnit.MILLISECONDS.toNanos(recoveryCooldownMs)) return
+
+        val pending = recoveryWindow
+        if (pending != null) {
+            if (now - pending.startedAt <= TimeUnit.MILLISECONDS.toNanos(recoveryWindowMs)) pending.failures++
+            return
+        }
+        val window = RecoveryWindow(Stats.bytesDown.get(), now)
+        recoveryWindow = window
+        window.check = sched.schedule({ checkRecovery(window) }, recoveryWindowMs, TimeUnit.MILLISECONDS)
+    }
+
+    @Synchronized
+    private fun checkRecovery(window: RecoveryWindow) {
+        if (!running || recoveryWindow !== window) return
+        recoveryWindow = null
+        if (window.failures < 3 || Stats.bytesDown.get() != window.bytesDown) return
+
+        lastRecoveryAt = System.nanoTime()
+        val message = "Автовосстановление соединения: отказы без доступного маршрута — ${window.failures}, входящих данных нет"
+        Log.i(message)
+        reconnectClients()
+        runCatching { onAutoRecovery(message) }
+    }
+
+    @Synchronized
+    fun cancelRecoveryCheck() {
+        recoveryWindow?.check?.cancel(false)
+        recoveryWindow = null
+    }
+
+    @Synchronized
     fun stop() {
         if (!running) return
         running = false
+        cancelRecoveryCheck()
         runCatching { server?.close() }
         server = null
         CfDomains.stopRefresh()
-        mediaRoute.reset()
         clients.forEach { runCatching { it.close() } }
         clients.clear()
-        wsPool.reset()
-        cfWorkerPool.reset()
-        bridge.close()
+        routes.close()
         sched.shutdownNow()
         io.shutdownNow()
         Log.i("Прокси остановлен. Итог: ${Stats.summary()}")
@@ -205,7 +279,10 @@ class ProxyServer(config: ProxyConfig) {
         }
     }
 
-    private fun handleClient(sock: Socket) {
+    private fun handleClient(sock: Socket, currentRoutes: Routes) {
+        val wsPool = currentRoutes.wsPool
+        val mediaRoute = currentRoutes.mediaRoute
+        val bridge = currentRoutes.bridge
         Stats.connectionsTotal.incrementAndGet()
         Stats.connectionsActive.incrementAndGet()
         Net.tune(sock)
@@ -258,6 +335,7 @@ class ProxyServer(config: ProxyConfig) {
                 }
                 Stats.noRoute.incrementAndGet()
                 Log.w("[$label] DC$dc$mediaTag обходных путей не осталось")
+                routeFailed(currentRoutes)
                 return
             }
             Log.d("[$label] DC$dc$mediaTag -> WS pool hit via $target")

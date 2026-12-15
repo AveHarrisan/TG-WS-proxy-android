@@ -22,6 +22,7 @@ data class ProxyConfig(
     val cfProxyH2Media: Boolean = true,
     val cfAutoPort: Boolean = false,
     val autoMediaRoute: Boolean = false,
+    val autoRecovery: Boolean = false,
 ) {
     val h2Enabled: Boolean get() = cfProxyH2Media && fallbackCfProxy && !disableSecure && !forceTestDc
 

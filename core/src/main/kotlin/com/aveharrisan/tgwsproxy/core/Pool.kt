@@ -87,8 +87,13 @@ class WsPool(private val cfg: () -> ProxyConfig, private val io: ExecutorService
             for (f in futures) {
                 val ws = runCatching { f.get() }.getOrNull() ?: continue
                 // Прокси остановили, пока соединение открывалось, — не копим его в пуле.
-                if (closed) { runCatching { ws.close() }; continue }
-                synchronized(b) { b.addLast(Entry(ws, now())) }
+                val retained = synchronized(b) {
+                    if (closed) false else {
+                        b.addLast(Entry(ws, now()))
+                        true
+                    }
+                }
+                if (!retained) { quietClose(ws); continue }
                 connected++
                 scheduleRotation(key, targetIp, domains)
             }
@@ -112,6 +117,7 @@ class WsPool(private val cfg: () -> ProxyConfig, private val io: ExecutorService
         }
     }
 
+    @Synchronized
     private fun scheduleRotation(key: PoolKey, targetIp: String, domains: List<String>) {
         if (closed || rotating.containsKey(key)) return
         try {
@@ -213,6 +219,7 @@ class WsPool(private val cfg: () -> ProxyConfig, private val io: ExecutorService
         Log.i("WS pool warmup started for ${c.dcRedirects.size} DC(s)")
     }
 
+    @Synchronized
     fun reset() {
         closed = true
         rotating.values.forEach { it.cancel(false) }
@@ -298,8 +305,13 @@ class CfWorkerPool(private val cfg: () -> ProxyConfig, private val io: ExecutorS
                 val needed = minOf(cfg().poolSize, PER_DC_LIMIT) - synchronized(b) { b.size }
                 repeat(maxOf(needed, 0)) {
                     val (ws, domain) = connectOne(domains, dst, dc) ?: return@execute
-                    if (closed) { runCatching { ws.close() }; return@execute }
-                    synchronized(b) { b.addLast(Entry(ws, now(), domain)) }
+                    val retained = synchronized(b) {
+                        if (closed) false else {
+                            b.addLast(Entry(ws, now(), domain))
+                            true
+                        }
+                    }
+                    if (!retained) { runCatching { ws.close() }; return@execute }
                 }
             } finally {
                 refilling.remove(dc)

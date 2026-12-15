@@ -72,6 +72,7 @@ class BugReport(val head: String, val log: List<String>, val file: File, private
                 appendLine("- CF-прокси: ${yesNo(s.cfProxy)}, свои домены: ${if (s.cfDomains.isBlank()) "нет" else "есть"}, Worker: ${if (s.cfWorkerDomains.isBlank()) "нет" else "есть"}, режим порта: $cfMode, HTTP/2 для медиа активен: ${yesNo(cfg?.h2Enabled == true)}")
                 appendLine("- Пул ${s.poolSize}, замена через ${s.poolMaxAge} с, без TLS: ${yesNo(s.noSecure)}, доступ из сети: ${yesNo(s.allowLan)}, Fake TLS: ${yesNo(s.fakeTlsDomain.isNotBlank())}, автозапуск: ${yesNo(s.autostart)}")
                 appendLine("- Автомаршрут для медиа: ${yesNo(s.autoMediaRoute && s.cfProxy && s.poolSize > 0)}")
+                appendLine("- Автовосстановление соединения: ${yesNo(s.autoRecovery)}")
                 appendLine("- Запуск процесса: $processStart")
                 appendLine("- Последний запуск службы прокси: $serviceStart")
                 val x = Experimental.current
